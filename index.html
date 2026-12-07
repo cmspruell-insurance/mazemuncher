@@ -3729,5 +3729,272 @@ body.pc-playing #stage,body.pc-playing #bv-maze-host{margin-top:26px} /* the bv 
   },200);
 })();
 </script>
+
+<style id="mm-interlude-style">
+/* Idea 22 + I3 — Seat-the-Ghosts Puzzle Interlude. Spacing 4/8/12/16/24. */
+#mmIntPanel{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;background:rgba(4,4,14,.88);padding:16px}
+#mmIntPanel[hidden]{display:none}
+.mm-int-sheet{max-width:440px;width:100%;max-height:92dvh;overflow-y:auto;border-radius:16px;padding:16px;background:#141830;border:1px solid #2c3464;color:#f2ead8;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.mm-int-sheet h3{margin:0 0 8px;font-size:20px}
+.mm-int-note{font-size:13.5px;line-height:1.5;color:#9aa3c7;margin:0 0 12px}
+.mm-int-ghosts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
+.mm-int-ghost{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;border:2px solid #2c3464;background:#1d2242;color:#f2ead8;font-weight:700;font-size:14px;cursor:pointer;min-height:44px}
+.mm-int-ghost .dot{width:12px;height:12px;border-radius:50%;flex:0 0 auto}
+.mm-int-ghost.sel{border-color:#ffd166;box-shadow:0 0 12px rgba(255,209,102,.45)}
+.mm-int-ghost.seated{opacity:.62;border-color:#37d67a}
+.mm-int-why{font-size:13px;line-height:1.5;min-height:20px;margin:4px 0 12px;color:#ffd98a}
+.mm-int-seats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 12px}
+.mm-int-seat{padding:12px 8px;border-radius:12px;border:2px solid #2c3464;background:#1d2242;color:#f2ead8;font-size:14px;font-weight:700;cursor:pointer;min-height:48px;text-align:center}
+.mm-int-seat small{display:block;font-weight:400;color:#9aa3c7;margin-top:4px;font-size:12px}
+.mm-int-seat.filled{border-color:#37d67a;background:rgba(55,214,122,.12)}
+.mm-int-status{font-size:14px;line-height:1.5;margin:0 0 12px}
+.mm-int-primary{display:block;width:100%;min-height:48px;border:none;border-radius:999px;background:#ffd166;color:#231a04;font-weight:800;font-size:16px;cursor:pointer;padding:12px 16px}
+.mm-int-primary[disabled]{opacity:.55;cursor:default}
+.mm-int-close{display:block;width:100%;min-height:44px;margin-top:8px;border:1px solid #2c3464;border-radius:999px;background:transparent;color:#f2ead8;font-weight:700;cursor:pointer}
+@keyframes mmIntShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.mm-int-shake{animation:mmIntShake .28s ease-in-out}
+@media (prefers-reduced-motion:reduce){.mm-int-shake{animation:none}}
+</style>
+<script id="mm-interlude-script">
+/* ============================================================================
+   Idea 22 + Innovation I3 — "Seat-the-Ghosts Puzzle Interlude".
+   A weekly, NO-TIMER puzzle: seat each Gloomy on a seat carrying the icon
+   it prefers, until every ghost is satisfied. Preferences are derived
+   from the game's own GHOST_DEFS personalities (kind + scatter corner):
+     Rascal (chaser, scatter corner top-right)  -> corner seat
+     Rosie  (ambusher — cuts the player off on the way to a prize) -> near fruit
+     Wink   (flanker, scatter corner bottom-right) -> corner seat
+     Ditto  (ditto — flips between the player and their mirror) -> quiet seat
+     Shylo  (shy — backs off when the player gets close) -> quiet seat
+   HARD RULES honoured: this script NEVER calls addScore / bonusMunch and
+   never touches score, meta, the main save, or any scoring/economy path —
+   completing the interlude grants ZERO points. Its only reward is a
+   cosmetic sparkle trail behind the Muncher in the Daily Maze. Core maze
+   gameplay is untouched. All state lives ONLY under the new key
+   'mazemuncher.interlude.v1'.
+   ============================================================================ */
+(function(){try{
+  var KEY = 'mazemuncher.interlude.v1';
+  var TYPES = {
+    corner: { icon: '\uD83C\uDFF0', label: 'Corner' },
+    quiet:  { icon: '\uD83E\uDD2B', label: 'Quiet' },
+    fruit:  { icon: '\uD83C\uDF53', label: 'Near fruit' }
+  };
+  var PREF_BY_NAME = {
+    'Rascal': { pref:'corner', why:'Rascal chases head-on, and his scatter target is the top-right corner \u2014 he wants a corner seat.' },
+    'Rosie':  { pref:'fruit',  why:'Rosie ambushes four tiles ahead, cutting you off on the way to a prize \u2014 she wants to sit near the fruit.' },
+    'Wink':   { pref:'corner', why:'Wink flanks off Rascal\u2019s position, and his scatter target is the bottom-right corner \u2014 he wants a corner seat.' },
+    'Ditto':  { pref:'quiet',  why:'Ditto flips between chasing you and chasing your mirror image \u2014 he wants a quiet seat where he can watch both.' },
+    'Shylo':  { pref:'quiet',  why:'Shylo backs off whenever you get close \u2014 he wants a quiet seat.' }
+  };
+  var PREF_BY_KIND = { chaser:'corner', flanker:'corner', ambusher:'fruit', ditto:'quiet', shy:'quiet' };
+  var SEATS = [
+    { id:'c1', type:'corner', label:'Top-left corner' },
+    { id:'c2', type:'corner', label:'Bottom-right corner' },
+    { id:'q1', type:'quiet',  label:'Quiet alcove' },
+    { id:'q2', type:'quiet',  label:'Quiet tunnel end' },
+    { id:'f1', type:'fruit',  label:'Beside the fruit tile' },
+    { id:'f2', type:'fruit',  label:'Fruit tunnel mouth' }
+  ];
+  function ghosts(){
+    var defs = (typeof GHOST_DEFS !== 'undefined' && GHOST_DEFS) ? GHOST_DEFS : [];
+    return defs.map(function(d){
+      var p = PREF_BY_NAME[d.name] || { pref: PREF_BY_KIND[d.kind] || 'corner', why: d.name + ' wants a ' + (TYPES[PREF_BY_KIND[d.kind] || 'corner'].label.toLowerCase()) + ' seat.' };
+      return { name:d.name, color:d.color, kind:d.kind, corner:d.corner, pref:p.pref, why:p.why };
+    });
+  }
+  function weekKey(){
+    try{
+      if(typeof isoWeekInfo === 'function'){ var w = isoWeekInfo(new Date()); return w.year + '-W' + (w.week < 10 ? '0' : '') + w.week; }
+    }catch(e){}
+    var d = new Date(); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+  }
+  function load(){ try{ return JSON.parse(localStorage.getItem(KEY) || 'null') || {}; }catch(e){ return {}; } }
+  function saveStore(patch){
+    var d = load(); for(var k in patch) d[k] = patch[k];
+    try{ localStorage.setItem(KEY, JSON.stringify(d)); }catch(e){}
+    return d;
+  }
+  function trailUnlocked(){ return !!load().trailUnlocked; }
+  function doneThisWeek(){ return load().completedWeek === weekKey(); }
+
+  /* ---- pure placement logic (also exposed for inspection) ---- */
+  var placement = {}; /* ghost name -> seat id */
+  var selected = null;
+  function seatById(id){ for(var i = 0; i < SEATS.length; i++) if(SEATS[i].id === id) return SEATS[i]; return null; }
+  function ghostByName(n){ var gs = ghosts(); for(var i = 0; i < gs.length; i++) if(gs[i].name === n) return gs[i]; return null; }
+  function occupant(seatId){ for(var n in placement) if(placement[n] === seatId) return n; return null; }
+  function place(name, seatId){
+    var g = ghostByName(name), s = seatById(seatId);
+    if(!g || !s) return { ok:false, reason:'unknown' };
+    var occ = occupant(seatId);
+    if(occ && occ !== name) return { ok:false, reason:'occupied', occupant:occ };
+    if(s.type !== g.pref) return { ok:false, reason:'preference', want:g.pref, got:s.type };
+    placement[name] = seatId;
+    return { ok:true, complete: isComplete() };
+  }
+  function unseat(name){ delete placement[name]; }
+  function isComplete(){
+    var gs = ghosts(); if(!gs.length) return false;
+    for(var i = 0; i < gs.length; i++){
+      var s = seatById(placement[gs[i].name] || '');
+      if(!s || s.type !== gs[i].pref) return false;
+    }
+    return true;
+  }
+  function complete(){
+    if(!isComplete()) return false;
+    var d = load();
+    if(d.completedWeek !== weekKey()){
+      saveStore({ v:1, trailUnlocked:true, completedWeek:weekKey(), completedAt:new Date().toISOString(), completions:(d.completions || 0) + 1 });
+    } else if(!d.trailUnlocked){
+      saveStore({ v:1, trailUnlocked:true });
+    }
+    return true; /* NOTE: no score, Munch, Gold or save mutation — cosmetic only */
+  }
+
+  /* ---- panel UI ---- */
+  var panel = document.createElement('div');
+  panel.id = 'mmIntPanel'; panel.hidden = true;
+  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Seat the Ghosts puzzle interlude');
+  document.body.appendChild(panel);
+  var msg = '';
+  function render(){
+    var gs = ghosts(), done = doneThisWeek(), unlocked = trailUnlocked();
+    var seatedCount = gs.filter(function(g){ return !!placement[g.name]; }).length;
+    var html = '<div class="mm-int-sheet"><h3>\uD83E\uDDE9 Seat the Ghosts</h3>'
+      + '<p class="mm-int-note">A quiet weekly puzzle \u2014 <b>no timer, no points</b>. Tap a Gloomy, then tap the seat it wants. Its card tells you what it prefers, and why. Seat every ghost to unlock a cosmetic sparkle trail for the Daily Maze.</p>'
+      + '<div class="mm-int-ghosts">'
+      + gs.map(function(g){
+          var seated = !!placement[g.name];
+          return '<button type="button" class="mm-int-ghost' + (selected === g.name ? ' sel' : '') + (seated ? ' seated' : '') + '" data-ghost="' + g.name + '">'
+            + '<span class="dot" style="background:' + g.color + '"></span>' + g.name
+            + ' wants ' + TYPES[g.pref].icon + ' ' + TYPES[g.pref].label + (seated ? ' \u2713' : '') + '</button>';
+        }).join('')
+      + '</div>'
+      + '<div class="mm-int-why">' + (msg || (selected && ghostByName(selected) ? ghostByName(selected).why : 'Tap a Gloomy to see why it wants its seat.')) + '</div>'
+      + '<div class="mm-int-seats">'
+      + SEATS.map(function(s){
+          var occ = occupant(s.id);
+          return '<button type="button" class="mm-int-seat' + (occ ? ' filled' : '') + '" data-seat="' + s.id + '">'
+            + TYPES[s.type].icon + ' ' + TYPES[s.type].label + '<small>' + s.label + (occ ? ' \u2014 ' + occ + ' \u2713' : '') + '</small></button>';
+        }).join('')
+      + '</div>'
+      + '<p class="mm-int-status">' + (isComplete()
+          ? '\u2728 Every ghost is satisfied! The sparkle trail is ' + (unlocked ? 'on' : 'unlocked') + ' for your Daily Maze \u2014 cosmetic only, no points.'
+          : seatedCount + ' of ' + gs.length + ' ghosts seated.' + (done ? ' You already finished this week\u2019s interlude \u2014 the trail stays on.' : '')) + '</p>'
+      + '<button type="button" class="mm-int-primary" id="mmIntPrimary"' + (isComplete() ? '' : ' disabled') + '>' + (isComplete() ? '\u2600\uFE0F Play Today\u2019s Daily Maze' : 'Seat every ghost to finish') + '</button>'
+      + '<button type="button" class="mm-int-close" id="mmIntClose">Close</button></div>';
+    panel.innerHTML = html;
+    panel.querySelectorAll('[data-ghost]').forEach(function(b){
+      b.addEventListener('click', function(){
+        var n = b.getAttribute('data-ghost');
+        if(placement[n]){ unseat(n); selected = n; msg = ''; }
+        else { selected = n; msg = ''; }
+        render();
+      });
+    });
+    panel.querySelectorAll('[data-seat]').forEach(function(b){
+      b.addEventListener('click', function(){
+        if(!selected){ msg = 'Tap a Gloomy first, then its seat.'; render(); return; }
+        var g = ghostByName(selected);
+        var r = place(selected, b.getAttribute('data-seat'));
+        if(r.ok){
+          msg = g.name + ' settles in happily. \u2713';
+          if(r.complete){ complete(); msg = '\u2728 Every ghost is satisfied \u2014 sparkle trail unlocked for the Daily Maze! No points, just sparkle.'; }
+          selected = null;
+        } else if(r.reason === 'occupied'){
+          msg = 'That seat is taken by ' + r.occupant + ' \u2014 tap ' + r.occupant + ' to move them first.';
+          b.classList.add('mm-int-shake');
+        } else {
+          msg = g.name + ' shakes its head \u2014 it wants a ' + TYPES[g.pref].icon + ' ' + TYPES[g.pref].label + ' seat, not a ' + TYPES[r.got].label.toLowerCase() + ' one. ' + g.why;
+          b.classList.add('mm-int-shake');
+        }
+        render();
+        var why = panel.querySelector('.mm-int-why'); if(why && !r.ok) why.classList.add('mm-int-shake');
+      });
+    });
+    var prim = document.getElementById('mmIntPrimary');
+    if(prim) prim.addEventListener('click', function(){
+      if(!isComplete()) return;
+      panel.hidden = true;
+      try{ if(typeof startGame === 'function') startGame('daily'); }catch(e){}
+    });
+    var cl = document.getElementById('mmIntClose');
+    if(cl) cl.addEventListener('click', function(){ panel.hidden = true; });
+  }
+  function openPanel(){ render(); panel.hidden = false; }
+
+  /* ---- entry point on the start card, beside the Daily Maze button ---- */
+  function wireMenu(){
+    if(document.getElementById('mmIntBtn')) return;
+    var daily = document.getElementById('ovDaily'); if(!daily || !daily.parentNode) return;
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'big-start secondary'; b.id = 'mmIntBtn';
+    b.innerHTML = '\uD83E\uDDE9 Ghost Interlude \u2014 seat the Gloomies'
+      + '<span style="display:block;font-size:.82em;font-weight:400;margin-top:4px">'
+      + (doneThisWeek() ? 'Done this week \u2713 \u2014 your Daily Maze sparkle trail is on. No timer, no points.'
+                         : 'This week\u2019s quiet puzzle: seat every ghost on the seat it wants. No timer, no points \u2014 finishing unlocks a cosmetic Daily Maze trail.')
+      + '</span>';
+    b.addEventListener('click', openPanel);
+    daily.parentNode.insertBefore(b, daily.nextSibling);
+  }
+  wireMenu();
+  var mo = new MutationObserver(wireMenu);
+  mo.observe(document.documentElement, { childList:true, subtree:true });
+
+  /* ---- cosmetic Daily Maze trail (overlay canvas; draws nothing else) ---- */
+  var stage = document.getElementById('stage');
+  var gameCv = document.getElementById('game');
+  var trailCv = document.createElement('canvas');
+  trailCv.id = 'mmIntTrailCanvas'; trailCv.setAttribute('aria-hidden', 'true');
+  trailCv.style.cssText = 'position:absolute;pointer-events:none;z-index:7';
+  if(stage) stage.appendChild(trailCv);
+  var tx = trailCv.getContext('2d');
+  var hist = [];
+  function trailActive(){
+    if(!trailUnlocked()) return false;
+    try{ return (typeof gameMode !== 'undefined' ? gameMode : window.gameMode) === 'daily'
+      && (typeof state !== 'undefined' ? state : window.state) === 'playing'; }catch(e){ return false; }
+  }
+  var TRAIL_COLORS = ['#ffd166', '#ef476f', '#4dd0e1', '#ffe066'];
+  function frame(){
+    requestAnimationFrame(frame);
+    if(!stage || !gameCv || !tx) return;
+    var r = gameCv.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+    var w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height));
+    if(trailCv.width !== w || trailCv.height !== h){ trailCv.width = w; trailCv.height = h; }
+    trailCv.style.left = (r.left - sr.left + stage.scrollLeft) + 'px';
+    trailCv.style.top = (r.top - sr.top + stage.scrollTop) + 'px';
+    trailCv.style.width = w + 'px'; trailCv.style.height = h + 'px';
+    tx.clearRect(0, 0, w, h);
+    if(!trailActive()){ hist = []; return; }
+    var pl = null; try{ pl = (typeof player !== 'undefined') ? player : window.player; }catch(e){}
+    if(!pl) return;
+    var last = hist[hist.length - 1];
+    if(!last || Math.abs(last.x - pl.x) > 0.02 || Math.abs(last.y - pl.y) > 0.02){
+      hist.push({ x: pl.x, y: pl.y });
+      if(hist.length > 18) hist.shift();
+    }
+    var sx = w / 456, sy = h / 504, T = 24;
+    for(var i = 0; i < hist.length; i++){
+      var a = (i + 1) / hist.length;
+      tx.globalAlpha = a * 0.55;
+      tx.fillStyle = TRAIL_COLORS[i % TRAIL_COLORS.length];
+      tx.beginPath(); tx.arc(hist[i].x * T * sx, hist[i].y * T * sy, (2 + a * 4) * sx, 0, 6.283); tx.fill();
+    }
+    tx.globalAlpha = 1;
+  }
+  requestAnimationFrame(frame);
+
+  window.__mmInterlude = {
+    key: KEY, weekKey: weekKey, ghosts: ghosts, seats: SEATS.slice(),
+    place: place, unseat: unseat, placement: function(){ return Object.assign({}, placement); },
+    isComplete: isComplete, complete: complete,
+    trailUnlocked: trailUnlocked, doneThisWeek: doneThisWeek, trailActive: trailActive,
+    open: openPanel
+  };
+}catch(e){}})();
+</script>
 </body>
 </html>
